@@ -1510,6 +1510,9 @@ test("éditions d'un deck : lues par l'API pour la page du deck, sans toucher à
   assert.equal(res.ok, true);
   assert.deepEqual(res.printings.ZOwRD, { set: "rav", cn: "87", eur: 0.15 });
   assert.deepEqual(res.printings.SWAMP2, { set: "pwar", cn: "war-115", eur: 0.8 });
+  // Liste complète, secours de la page quand elle est illisible.
+  assert.equal(res.cards.reduce((n, c) => n + c.qty, 0), 7);
+  assert.equal(res.cards.find((c) => c.name === "Swamp").qty, 3);
   assert.equal(bg.counts.stateWrites, 0);
 
   const fetches = bg.counts.fetches;

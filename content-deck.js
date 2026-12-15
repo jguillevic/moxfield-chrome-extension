@@ -49,7 +49,7 @@
   const CONTEXT_INVALIDATED_MESSAGE = t("extensionReloaded");
 
   // Lecture de la liste du deck sur la page : voir deck-scraper.js.
-  const { normalizeName, scrapeCardsGuess, getSiteDeclaredTotal, completeCardNames, computeDeckDiff, versionsToRecord } =
+  const { normalizeName, scrapeCardsGuess, getViewMode, getSiteDeclaredTotal, completeCardNames, computeDeckDiff, versionsToRecord } =
     createDeckScraper(window);
 
   // Contrôles de la liste par rapport au stock : voir deck-checks.js.
@@ -70,6 +70,7 @@
     computeVersionConflicts,
     parseCardsText,
     evaluateDeckUpdate,
+    cardsFromDeckApi,
     computeDeckAvailability,
     blockingSummary,
     availabilityLabel,
@@ -436,6 +437,28 @@
   // l'écriture). Inconnu : on laisse faire, le service worker vérifie.
   let deckOwner = { deckId: null, mine: null };
 
+  // Retient ce que l'API dit du deck (réponse de GET_DECK_PRINTINGS) :
+  // éditions, prix, proxies déclarés, propriétaire. true si quelque chose
+  // qui change les contrôles a été appris.
+  function learnDeck(deckId, res) {
+    let added = false;
+    const proxies = res.declaredProxies && typeof res.declaredProxies === "object" ? res.declaredProxies : {};
+    if (JSON.stringify(proxies) !== JSON.stringify(declared.deckId === deckId ? declared.proxies : {})) added = true;
+    declared = { deckId, proxies };
+    const mine = typeof res.ownedByMe === "boolean" ? res.ownedByMe : null;
+    if (deckOwner.deckId !== deckId || deckOwner.mine !== mine) {
+      deckOwner = { deckId, mine };
+      renderEditionsButton();
+    }
+    for (const [code, printing] of Object.entries(res.printings || {})) {
+      if (printing && typeof printing.eur === "number" && printing.eur > 0) pricesByCode.set(code, printing.eur);
+      if (printingsByCode.has(code) || !printing || typeof printing.set !== "string" || !printing.set) continue;
+      printingsByCode.set(code, { set: printing.set, cn: typeof printing.cn === "string" ? printing.cn : "" });
+      added = true;
+    }
+    return added;
+  }
+
   // Demande les éditions (et prix) des impressions pas encore connues ;
   // résout à true si de nouvelles éditions ont été apprises. Ne lève jamais :
   // sans elles, les contrôles se font par recoupement. Impressions non
@@ -463,21 +486,7 @@
       try {
         const res = await chrome.runtime.sendMessage({ type: "GET_DECK_PRINTINGS", payload: { deckId } });
         if (!res || !res.ok || !res.printings) return false;
-        let added = false;
-        const proxies = res.declaredProxies && typeof res.declaredProxies === "object" ? res.declaredProxies : {};
-        if (JSON.stringify(proxies) !== JSON.stringify(declared.deckId === deckId ? declared.proxies : {})) added = true;
-        declared = { deckId, proxies };
-        const mine = typeof res.ownedByMe === "boolean" ? res.ownedByMe : null;
-        if (deckOwner.deckId !== deckId || deckOwner.mine !== mine) {
-          deckOwner = { deckId, mine };
-          renderEditionsButton();
-        }
-        for (const [code, printing] of Object.entries(res.printings)) {
-          if (printing && typeof printing.eur === "number" && printing.eur > 0) pricesByCode.set(code, printing.eur);
-          if (printingsByCode.has(code) || !printing || typeof printing.set !== "string" || !printing.set) continue;
-          printingsByCode.set(code, { set: printing.set, cn: typeof printing.cn === "string" ? printing.cn : "" });
-          added = true;
-        }
+        const added = learnDeck(deckId, res);
         for (const code of unknown) if (!printingsByCode.has(code)) printingsMissing.set(code, Date.now());
         return added;
       } catch (e) {
@@ -766,6 +775,85 @@
     return { cards, total, siteTotal, reliable: cards.length > 0 && siteTotal === total };
   }
 
+  // --- Secours : liste du deck lue par l'API ---
+  // La page reste la source normale (à jour à la seconde, sans appel à
+  // Moxfield), mais son HTML change sans prévenir et l'extension ne
+  // reconnaissait alors plus rien (constaté en vrai, décembre 2026 : vues
+  // Image Stacks). Quand elle est illisible, la liste vient de l'API du
+  // deck, comme pour « Mes decks ». Gardée une minute : le contrôle en fond
+  // repasse toutes les 3 secondes, et chaque lecture est un appel à Moxfield
+  // — un échec (pas connecté, réseau coupé) n'est pas redemandé plus tôt.
+  const API_LIST_MAX_AGE_MS = 60 * 1000;
+  let apiList = { deckId: null, at: 0, cards: null };
+  let apiListRequest = null;
+
+  // detection : lecture non fiable de la page (cf. scrapeDeckListWithCheck).
+  // fresh : relire même si la liste vient d'être lue (fenêtre de montage).
+  // Renvoie une détection fiable (fromApi), ou null. Même garde-fou que pour
+  // la page : le total doit être celui que Moxfield affiche, s'il est
+  // lisible (une liste de l'API peut dater d'avant une modification).
+  async function readDeckFromApi(deckId, { siteTotal }, fresh = false) {
+    if (apiListRequest && apiListRequest.deckId === deckId) await apiListRequest.done;
+    else if (fresh || apiList.deckId !== deckId || Date.now() - apiList.at >= API_LIST_MAX_AGE_MS) {
+      const request = { deckId, done: fetchApiList(deckId) };
+      apiListRequest = request;
+      await request.done;
+      if (apiListRequest === request) apiListRequest = null;
+    }
+    if (apiList.deckId !== deckId || !apiList.cards || apiList.cards.length === 0) return null;
+    const total = apiList.cards.reduce((sum, c) => sum + c.qty, 0);
+    if (siteTotal !== null && siteTotal !== total) return null;
+    return { cards: apiList.cards, total, siteTotal, reliable: true, fromApi: true };
+  }
+
+  // Ne lève jamais : sans réponse, on reste sur la lecture de la page.
+  async function fetchApiList(deckId) {
+    let cards = null;
+    try {
+      const res = await chrome.runtime.sendMessage({ type: "GET_DECK_PRINTINGS", payload: { deckId } });
+      if (res && res.ok && Array.isArray(res.cards)) {
+        cards = res.cards;
+        learnDeck(deckId, res);
+      }
+    } catch (e) {
+      // extension rechargée ou service worker injoignable
+    }
+    apiList = { deckId, at: Date.now(), cards };
+  }
+
+  // Cartes d'une détection, prêtes pour les contrôles : nom complet des
+  // double face et édition de chaque version. Celles de l'API passent par
+  // cardsFromDeckApi, comme dans « Mes decks », pour que les chiffres soient
+  // les mêmes aux deux endroits.
+  function resolveCards(detection, stockMap, ...referenceLists) {
+    if (!detection.fromApi) return withPrintings(completeCardNames(detection.cards, Object.values(stockMap), ...referenceLists));
+    return cardsFromDeckApi(detection.cards, stockMap).map((card, i) => ({
+      ...card,
+      printingCodes: detection.cards[i].printings.map((p) => p.code),
+    }));
+  }
+
+  // Différence avec le montage. Liste de l'API : quantités seulement. Elle ne
+  // distingue pas une version possédée dans une autre finition, que la page
+  // signale : conclure sur la version annoncerait à tort un deck modifié.
+  function diffWithBuild(deck, cards, detection) {
+    return computeDeckDiff(deck.cards, detection.fromApi ? cards.map((c) => ({ ...c, printingStatus: "unknown" })) : cards);
+  }
+
+  // Page durablement illisible alors que l'API confirme le total affiché :
+  // Moxfield a changé son HTML, et le secours le masquerait. Rapporté une
+  // fois par vue et par page, avec la seule vue (rien du deck).
+  const UNREADABLE_REPORT_MS = 15 * 1000;
+  const unreadableReported = new Set();
+
+  function reportUnreadablePage() {
+    if (!unreliableSince || Date.now() - unreliableSince < UNREADABLE_REPORT_MS) return;
+    const mode = getViewMode() || "?";
+    if (unreadableReported.has(mode)) return;
+    unreadableReported.add(mode);
+    reportError("deck-page:unreadable", new Error(`Liste du deck illisible sur la page (vue ${mode})`));
+  }
+
   function unreliableListMessage({ cards, total, siteTotal }) {
     if (cards.length === 0) return t("pageNoCards");
     const detected = tn("pageCardsDetected", total);
@@ -828,6 +916,7 @@
       await new Promise((resolve) => setTimeout(resolve, 300));
       detection = scrapeDeckListWithCheck();
     }
+    if (!detection.reliable) detection = (await readDeckFromApi(deckId, detection, true)) || detection;
     const [{ stockMap, deckUsage, versionUsage, builtDecks }] = await Promise.all([
       getStockAndDeckUsage(detection.cards, deckId),
       loadPrintings(deckId, detection.cards),
@@ -838,7 +927,7 @@
       return null;
     }
     renderProxyInfo(overlay.querySelector("#msm-proxy-info"), deckId, deck);
-    const pageCards = withPrintings(completeCardNames(detection.cards, Object.values(stockMap), deck.cards));
+    const pageCards = resolveCards(detection, stockMap, deck.cards);
     if (!detection.reliable) {
       // Écarts entre la liste détectée (non fiable) et le montage : aide à
       // comprendre d'où vient l'erreur de détection (doublons, quantités mal
@@ -853,7 +942,7 @@
       return null;
     }
     const scraped = pageCards;
-    const changes = computeDeckDiff(deck.cards, scraped);
+    const changes = diffWithBuild(deck, scraped, detection);
     reportPageChanges(deckId, changes);
     const since = i18n.formatDay(deck.updatedAt || deck.builtAt);
     if (changes.length === 0) {
@@ -1232,23 +1321,30 @@
     statusCheckRunning = true;
     lastStatusCheck = Date.now();
     try {
-      const detection = scrapeDeckListWithCheck();
-      if (!detection.reliable) {
+      let detection = scrapeDeckListWithCheck();
+      if (detection.reliable) unreliableSince = 0;
+      else {
         // Un bref passage non fiable (liste en cours d'affichage) garde
         // l'état précédent pour éviter un clignotement ; au-delà, on ne sait
         // plus ce que contient le deck et on retire la pastille plutôt que
         // d'afficher un constat faux.
         if (!unreliableSince) unreliableSince = Date.now();
         const tooLong = Date.now() - unreliableSince >= UNRELIABLE_GRACE_MS;
-        if (tooLong && (btnOutdated || btnAvailability) && deckId === currentDeckId) {
+        const fromApi = tooLong ? await readDeckFromApi(deckId, detection) : null;
+        if (deckId !== currentDeckId) return;
+        if (fromApi) {
+          reportUnreadablePage();
+          detection = fromApi;
+        } else if (tooLong && (btnOutdated || btnAvailability)) {
           btnOutdated = false;
           btnAvailability = null;
           renderButton();
         }
-        if (tooLong && deckId === currentDeckId) setEditions([], []);
-        return;
+        if (!fromApi) {
+          if (tooLong) setEditions([], []);
+          return;
+        }
       }
-      unreliableSince = 0;
       // Éditions des versions, sans attendre la réponse (jusqu'à plusieurs
       // secondes) : le constat est refait dès qu'elles arrivent.
       loadPrintings(deckId, detection.cards).then((added) => {
@@ -1269,15 +1365,15 @@
         return;
       }
       if (deck) {
-        const scraped = withPrintings(completeCardNames(detection.cards, Object.values(stockMap), deck.cards));
+        const scraped = resolveCards(detection, stockMap, deck.cards);
         const editions = editionsOf(scraped, deckId, stockMap, buildVersionUsage(context.builtDecks, deckId));
         setEditions(editions.names, editions.left);
-        const changes = computeDeckDiff(deck.cards, scraped);
+        const changes = diffWithBuild(deck, scraped, detection);
         reportPageChanges(deckId, changes);
         const outdated = changes.length > 0;
         // Liste identique au montage : seul cas où les versions de la page
-        // sont à coup sûr celles du montage.
-        const missingVersions = outdated ? null : versionsToRecord(deck.cards, scraped);
+        // sont à coup sûr celles du montage (liste de l'API : cf. diffWithBuild).
+        const missingVersions = outdated || detection.fromApi ? null : versionsToRecord(deck.cards, scraped);
         if (missingVersions) recordDeckVersions(deckId, missingVersions);
         const proxies = proxyTotal(deck.cards);
         if (outdated !== btnOutdated || btnAvailability || proxies !== btnProxies) {
@@ -1287,7 +1383,7 @@
           renderButton();
         }
       } else {
-        const cards = withDeclaredProxies(withPrintings(completeCardNames(detection.cards, Object.values(stockMap))), deckId);
+        const cards = withDeclaredProxies(resolveCards(detection, stockMap), deckId);
         const editions = editionsOf(cards, deckId, stockMap, buildVersionUsage(context.builtDecks, deckId));
         setEditions(editions.names, editions.left);
         const availability = computeDeckAvailability(
@@ -1729,10 +1825,13 @@
         );
       };
 
-      // Scraping DOM de la page (méthode adaptée à la vue active).
-      const scrapedCards = scrapeCardsGuess();
-      const [scrapedStock] = await Promise.all([getStockMap(scrapedCards), loadPrintings(deckId, scrapedCards)]);
-      const guessed = withPrintings(completeCardNames(scrapedCards, Object.values(scrapedStock)));
+      // Scraping DOM de la page (méthode adaptée à la vue active), ou API du
+      // deck si la page est illisible : sans elle, la fenêtre proposait de
+      // monter une liste de 1 carte sur 100 (constaté en vrai).
+      let detection = scrapeDeckListWithCheck();
+      if (!detection.reliable) detection = (await readDeckFromApi(deckId, detection, true)) || detection;
+      const [scrapedStock] = await Promise.all([getStockMap(detection.cards), loadPrintings(deckId, detection.cards)]);
+      const guessed = resolveCards(detection, scrapedStock);
       if (guessed.length > 0) {
         textarea.value = cardsToText(guessed);
         lastWrongEditionNames = buildWrongEditionSet(guessed);

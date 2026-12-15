@@ -57,12 +57,17 @@ ajouté.
 ## Lecture de la page Moxfield (scraping)
 
 - Pas d'API publique : on s'appuie sur des repères stables (`data-icon` des
-  icônes Font Awesome, ids `collection_full_/pt_/no_`, `id<N>-legal-<code>`,
-  classes sémantiques comme `badge-header`), jamais sur les classes générées
+  icônes Font Awesome, ids `collection_full_/pt_/no_`, `…-legal-<code>`
+  (seulement la fin : le compteur devant change de forme), classes sémantiques comme `badge-header`), jamais sur les classes générées
   (type `rueHSSzYMIFGgjgPnfBE`).
 - Ne rien conclure d'une liste non fiable : le total détecté doit
   correspondre au total annoncé par Moxfield. Pendant un rendu transitoire,
   garder le dernier état plutôt que d'afficher un constat faux.
+- Page durablement illisible (> 3 s) : la liste vient de l'API du deck
+  (`readDeckFromApi`), si son total est celui affiché ; rien n'en est conclu
+  sur les versions d'un deck monté. Le rapport `deck-page:unreadable`
+  (Sentry) signale la vue à réparer : le secours ne dispense pas de
+  corriger `deck-scraper.js`.
 - Moxfield est une SPA : tout ce qui dépend de la page est réévalué
   (polling, `MutationObserver`), pas seulement au chargement.
 - Une nouvelle structure de page rencontrée = une nouvelle page dans

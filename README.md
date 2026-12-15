@@ -201,6 +201,9 @@ contenu du CSV. Même effet qu'une récupération automatique.
   nombre total de cartes détectées. S'il ne correspond pas au total annoncé
   par Moxfield (« N main deck » + « N sideboard »), il passe en rouge — signe
   d'une erreur de détection à corriger dans la liste.
+- **Page illisible** (Moxfield change parfois sa présentation) : au bout de
+  quelques secondes, l'extension lit la liste directement auprès de
+  Moxfield, comme pour « Mes decks ». Il faut être connecté à Moxfield.
 - Les cartes de la zone **« Considering »** (cartes envisagées) ne sont
   jamais comptées, même quand Moxfield les affiche sous le deck : elles ne
   font pas partie du deck physique.
@@ -695,10 +698,12 @@ en cas de conflit : rien ne s'y perd).
   API officielle — Moxfield n'en fournit pas. La structure lue dépend du
   mode d'affichage (lu dans le sélecteur « View » de Moxfield) : lignes de
   liste en vue Text/Condensed Text, tuiles de carte en Visual Grid, images
-  de carte en Visual Stacks. Si Moxfield change sa structure de page, ça
-  peut casser ; le compteur comparé au total du site permet de s'en rendre
-  compte, et le presse-papiers (bouton Copier de Moxfield) reste la
-  solution de secours.
+  de carte en Visual Stacks. Si Moxfield change sa structure de page et
+  que le total lu ne correspond plus à celui du site, la liste vient de
+  l'API du deck (relue au plus une fois par minute). Dans ce cas, une
+  simple modification d'édition d'un deck monté n'est pas signalée. Sans
+  connexion à Moxfield, ou si le total affiché est différent, il reste le
+  presse-papiers (bouton Copier de Moxfield).
 - Le bouton de deck apparaît/disparaît selon l'URL actuelle, réévaluée par
   un polling léger (toutes les 500ms) car Moxfield est une SPA — la
   navigation interne au site ne recharge pas la page.
@@ -831,6 +836,8 @@ npm test
   page réelle), et les pièges déjà rencontrés
   (cartes double face, foil, quantité > 1, version de chaque carte, tuile en double après une
   modification, restes cachés d'une autre vue, images de l'aperçu latéral).
+  `*-2026-12.html` : mêmes pages avec la forme d'identifiant d'image
+  apparue en décembre 2026.
 - **Ajouter une vraie page** (recommandé quand Moxfield change quelque
   chose) : sur la page du deck, DevTools → Elements → clic droit sur
   `<html>` → Copy → Copy outerHTML, colle dans
@@ -942,7 +949,9 @@ sur toutes les branches (onglet **Actions**, workflow `.github/workflows/tests.y
 - `tests/content-deck.test.js` : bouton de la page d'un deck
   (`content-deck.js`, exécuté dans une page de test avec un faux `chrome`) —
   faisabilité affichée, recalcul en direct quand la page ou le stock
-  change, tolérance à une liste brièvement incohérente, erreurs
+  change, tolérance à une liste brièvement incohérente, page illisible
+  remplacée par la liste de l'API (total vérifié, une lecture par minute,
+  montage et mise à jour, rapport unique), erreurs
   rapportées (contrôle de la page, sauf extension rechargée ou service
   worker injoignable ; erreurs de l'extension mais pas du site), carte
   déjà prise par un autre deck monté jamais reprise au stock (montée en

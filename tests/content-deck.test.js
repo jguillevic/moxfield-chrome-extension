@@ -1718,3 +1718,142 @@ test("toasts : annoncés (status, alert pour une erreur) et refermables", async 
   await waitFor(() => doc.querySelector(".msm-toast-error"), 2000, "erreur affichée");
   assert.equal(doc.querySelector(".msm-toast-error").getAttribute("role"), "alert");
 });
+
+// --- Page illisible : liste du deck lue par l'API ---
+// Constaté en vrai (décembre 2026) : Moxfield change son HTML, l'extension
+// ne reconnaît plus qu'une carte sur 100, et la fenêtre proposait de monter
+// cette liste.
+
+const apiCard = (name, qty, code, set, cn) => ({ name, qty, printings: [{ code, set, cn, qty }] });
+const API_CARDS = [
+  apiCard("Birds of Paradise", 1, "EZA0w", "m12", "165"),
+  apiCard("Golgari Thug", 1, "ZOwRD", "dds", "50"),
+  apiCard("Revitalizing Repast // Old-Growth Grove", 1, "xRXAR", "mh3", "235"),
+  apiCard("Sidisi, Brood Tyrant", 1, "E0aWJ", "ktk", "199"),
+  apiCard("Swamp", 3, "SWAMP1", "war", "256"),
+];
+const apiAnswer = (cards = API_CARDS) => printingsAnswer({ ok: true, printings: PAGE_PRINTINGS, cards });
+
+// Seule Golgari Thug reste reconnue ; le total annoncé (7) reste affiché.
+function openUnreadablePage(state, handle) {
+  return openDeckPage(state, "fr", handle, "Commander", (win) => {
+    for (const link of win.document.querySelectorAll("a.table-deck-row-link[href]")) {
+      if (!link.href.includes("golgari-thug")) link.classList.remove("table-deck-row-link");
+    }
+  });
+}
+
+// Avance l'horloge de la page et déclenche un contrôle (stock relu).
+function advance(page, ms) {
+  const now = page.win.Date.now;
+  page.win.Date.now = () => now() + ms;
+  page.setStock({ ...page.state.stock });
+}
+
+const settle = (ms = 300) => new Promise((resolve) => setTimeout(resolve, ms));
+
+test("page illisible : pastille calculée avec la liste de l'API, comme « Mes decks »", async (t) => {
+  // Birds possédée dans une autre édition : seule à bloquer.
+  const stock = { ...FULL_STOCK, "birds of paradise": { name: "Birds of Paradise", qty: 1, printings: [{ set: "rav", cn: "1", qty: 1 }] } };
+  const page = openUnreadablePage({ stock, builtDecks: {} }, apiAnswer());
+  t.after(page.close);
+  await settle();
+  assert.equal(sentOf(page, "GET_DECK_PRINTINGS").length, 0, "rendu peut-être en cours : pas d'appel");
+  assert.equal(buttonTitle(page), "");
+  advance(page, 4000);
+  await waitFor(() => buttonTitle(page) !== "", 2000, "pastille");
+  assert.equal(page.button().querySelector(".msm-avail-badge").textContent, "1");
+  assert.match(buttonTitle(page), /3\/4/);
+});
+
+test("page illisible : liste de l'API relue au plus une fois par minute, et rapportée une seule fois, sans rien du deck", async (t) => {
+  const page = openUnreadablePage({ stock: FULL_STOCK, builtDecks: {} }, apiAnswer());
+  t.after(page.close);
+  await settle();
+  advance(page, 4000);
+  await waitFor(() => buttonTitle(page) !== "", 2000, "pastille");
+  assert.deepEqual(reportsOf(page), [], "trop tôt : page peut-être lente");
+  advance(page, 16000);
+  await waitFor(() => reportsOf(page).length > 0, 2000, "rapport");
+  advance(page, 10000);
+  await settle();
+  assert.equal(sentOf(page, "GET_DECK_PRINTINGS").length, 1, "moins d'une minute : pas relue");
+  advance(page, 60000);
+  await waitFor(() => sentOf(page, "GET_DECK_PRINTINGS").length === 2, 2000, "relue après une minute");
+  assert.equal(reportsOf(page).length, 1);
+  const report = sentOf(page, "REPORT_ERROR")[0];
+  assert.equal(report.where, "deck-page:unreadable");
+  assert.equal(report.error.message, "Liste du deck illisible sur la page (vue table)");
+});
+
+test("page illisible : liste de l'API écartée si son total n'est pas celui affiché par Moxfield", async (t) => {
+  const page = openUnreadablePage({ stock: FULL_STOCK, builtDecks: {} }, apiAnswer(API_CARDS.slice(1)));
+  t.after(page.close);
+  await settle();
+  advance(page, 20000);
+  await waitFor(() => sentOf(page, "GET_DECK_PRINTINGS").length > 0, 2000, "API demandée");
+  await settle();
+  assert.equal(buttonTitle(page), "");
+  assert.deepEqual(reportsOf(page), []);
+});
+
+test("page illisible et API sans réponse : pas de pastille, pas redemandée à chaque contrôle, rien de rapporté", async (t) => {
+  const page = openUnreadablePage({ stock: FULL_STOCK, builtDecks: {} }, printingsAnswer({ ok: false, code: "not-logged-in" }));
+  t.after(page.close);
+  await settle();
+  advance(page, 4000);
+  await waitFor(() => sentOf(page, "GET_DECK_PRINTINGS").length > 0, 2000, "API demandée");
+  advance(page, 16000);
+  await settle();
+  assert.equal(sentOf(page, "GET_DECK_PRINTINGS").length, 1);
+  assert.equal(buttonTitle(page), "");
+  assert.deepEqual(reportsOf(page), []);
+});
+
+test("page illisible : la fenêtre de montage propose la liste complète, avec ses versions", async (t) => {
+  const stock = { ...FULL_STOCK, "golgari thug": { name: "Golgari Thug", qty: 1, printings: [{ set: "dds", cn: "50", qty: 1 }] } };
+  const page = openUnreadablePage({ stock, builtDecks: {} }, apiAnswer());
+  t.after(page.close);
+  await waitFor(() => page.button(), 2000, "bouton");
+  page.button().click();
+  const doc = page.win.document;
+  await waitFor(() => doc.querySelector("#msm-cards-textarea") && doc.querySelector("#msm-cards-textarea").value, 2000, "liste");
+  assert.deepEqual(doc.querySelector("#msm-cards-textarea").value.split("\n").sort(), API_CARDS.map((c) => `${c.qty} ${c.name}`).sort());
+  await waitFor(() => !doc.querySelector("#msm-confirm").disabled, 2000, "montage possible");
+  await settle();
+  doc.querySelector("#msm-confirm").click();
+  await waitFor(() => builds(page).length > 0, 2000, "montage envoyé");
+  const cards = builds(page)[0].payload.cards;
+  assert.equal(cards.reduce((n, c) => n + c.qty, 0), 7);
+  assert.deepEqual(cards.find((c) => c.name === "Golgari Thug").versions, [{ code: "ZOwRD", qty: 1, set: "dds", cn: "50" }]);
+});
+
+test("page illisible, deck monté : quantité modifiée signalée, mais rien de conclu sur les versions", async (t) => {
+  const stock = { ...FULL_STOCK, "golgari thug": { name: "Golgari Thug", qty: 1, printings: [{ set: "dds", cn: "50", qty: 1 }] } };
+  const cards = BUILT_CARDS.map((c) => (c.name === "Golgari Thug" ? { ...c, versions: [{ code: "AUTRE", qty: 1 }] } : c));
+  const changes = async (built) => {
+    const page = openUnreadablePage({ stock, builtDecks: builtDeck(built) }, apiAnswer());
+    t.after(page.close);
+    await settle();
+    advance(page, 4000);
+    await waitFor(() => sentOf(page, "SET_DECK_PAGE_CHANGES").length > 0, 2000, "constat envoyé");
+    await settle();
+    assert.deepEqual(sentOf(page, "SET_DECK_VERSIONS"), [], "versions de l'API jamais enregistrées après coup");
+    return sentOf(page, "SET_DECK_PAGE_CHANGES").at(-1).changes;
+  };
+  assert.deepEqual(await changes(cards), []);
+  // Monté sans versions : la page lui donnerait les siennes, l'API non.
+  assert.deepEqual(await changes(BUILT_CARDS), []);
+  assert.deepEqual(await changes(cards.map((c) => (c.name === "Swamp" ? { ...c, qty: 2 } : c))), [{ name: "Swamp", from: 2, to: 3 }]);
+});
+
+test("page illisible, deck monté : la fenêtre propose la mise à jour avec la liste de l'API", async (t) => {
+  const built = BUILT_CARDS.map((c) => (c.name === "Swamp" ? { ...c, qty: 2 } : c));
+  const page = openUnreadablePage({ stock: FULL_STOCK, builtDecks: builtDeck(built) }, apiAnswer());
+  t.after(page.close);
+  await waitFor(() => /Monté/.test(buttonText(page)), 2000, "deck monté");
+  page.button().click();
+  const doc = page.win.document;
+  await waitFor(() => doc.querySelector("#msm-update") && !doc.querySelector("#msm-update").hidden, 6000, "mise à jour proposée");
+  assert.match(doc.querySelector("#msm-deck-changes").textContent, /Swamp \(2 → 3\)/);
+});

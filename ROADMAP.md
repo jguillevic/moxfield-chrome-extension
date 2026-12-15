@@ -58,6 +58,10 @@ Rang susceptible de bouger : le n°7 passe en tête si distinguer foil et
 
 ## Livré
 
+- Lecture d'un deck qui résiste aux changements de Moxfield : repère des
+  images réduit à sa partie stable (vues Image Stacks illisibles depuis
+  décembre 2026), liste lue par l'API du deck quand la page est illisible,
+  et rapport d'erreur qui nomme la vue à réparer — décembre 2026.
 - « Proposer une idée » dans le popup (bouton « Idée » dans l'en-tête,
   aussi dans l'aide et en bas ; panneau en tête du popup, confirmation
   après l'envoi, revu après deux revues d'ergonomie) :
