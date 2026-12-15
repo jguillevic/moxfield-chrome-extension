@@ -1270,10 +1270,12 @@ async function handleGetDeckPrintings({ deckId }) {
   try {
     const deck = await run;
     // declaredProxies : cartes marquées « proxy » dans le deck sur Moxfield.
+    // cards : liste complète, secours de la page quand elle est illisible
+    // (cf. readDeckFromApi dans content-deck.js).
     // ownedByMe : la page désactive « Utiliser mes éditions » sur le deck
     // d'un autre (cf. deckOwnedBy).
     const ownedByMe = deckOwnedBy(deck, await moxfieldCollection.findUserId());
-    return { ok: true, printings: extractDeckPrintings(deck), declaredProxies: declaredProxies(deck), ownedByMe };
+    return { ok: true, printings: extractDeckPrintings(deck), declaredProxies: declaredProxies(deck), cards: deckCardList(deck), ownedByMe };
   } catch (e) {
     const code = e.code || "unknown";
     if (!EXPECTED_DECK_PRINTINGS_ERRORS.includes(code)) reportError("moxfield-deck", e, { code });

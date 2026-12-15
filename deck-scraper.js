@@ -250,24 +250,28 @@ function createDeckScraper(win) {
   const FLIP_ICON_ALT_BLOCKLIST = new Set(["front", "back"]);
 
   // Chaque VRAIE tuile de deck a un identifiant stable et unique porté par
-  // le conteneur direct de l'image, au format exact "id<N>-legal-<code>"
-  // (ex. "id130-legal-0vZWm", le suffixe "0vZWm" se retrouvant aussi dans
-  // l'URL de l'image : .../card-0vZWm-...). Confirmé via inspection DOM
-  // réelle (Copy outerHTML) sur plusieurs cartes. Moxfield garde par
+  // le conteneur direct de l'image, terminé par "-legal-<code>" (ex.
+  // "id130-legal-0vZWm", le suffixe "0vZWm" se retrouvant aussi dans l'URL
+  // de l'image : .../card-0vZWm-...). Confirmé via inspection DOM réelle
+  // (Copy outerHTML) sur plusieurs cartes. Ce qui précède est un compteur de
+  // rendu produit par React, dont la forme change sans prévenir : "id130"
+  // est devenu "id_r_3cf_" (constaté en vrai, décembre 2026 : plus aucune
+  // carte reconnue en Image Stacks). On ne lit donc que la fin, qui seule a
+  // un sens pour Moxfield. Moxfield garde par
   // ailleurs, ailleurs dans la page, un élément de prévisualisation/zoom au
   // survol qui réutilise la MÊME classe "img-card" et peut garder en
   // mémoire le alt/src d'une carte déjà survolée — repéré en pratique par
   // un conteneur SANS id (vérifié via la console DevTools). On exige donc
-  // ce format précis plutôt qu'un repli approximatif (ex. tiré de l'URL),
+  // ce suffixe plutôt qu'un repli approximatif (ex. tiré de l'URL),
   // et on ignore purement toute image qui ne le porte pas.
-  const SLOT_ID_PATTERN = /^id\d+-legal-.+$/;
+  const SLOT_ID_PATTERN = /(?:^|-)(legal-.+)$/;
 
   function slotWrapperId(imgEl) {
     const wrapperId = imgEl.parentElement && imgEl.parentElement.id;
     return wrapperId && SLOT_ID_PATTERN.test(wrapperId) ? wrapperId : null;
   }
 
-  // Le <N> de "id<N>-legal-<code>" est un compteur de rendu, pas un
+  // Le début de "<compteur>-legal-<code>" est un compteur de rendu, pas un
   // identifiant de l'entrée : après une modification du deck, Moxfield
   // recrée des tuiles avec de nouveaux numéros (ex. "id1585-legal-J7O5m"
   // au milieu de "id6", "id8"...) sans toujours retirer les anciennes —
@@ -280,7 +284,7 @@ function createDeckScraper(win) {
   // pour qu'une tuile périmée privée de son marqueur de collection soit
   // quand même reconnue comme doublon.
   function slotStableKey(wrapperId) {
-    return wrapperId.replace(/^id\d+-/, "");
+    return wrapperId.match(SLOT_ID_PATTERN)[1];
   }
 
   // oneTilePerCopy : vue "Visual Stacks (Split)", où chaque exemplaire a sa
@@ -399,13 +403,17 @@ function createDeckScraper(win) {
     return Array.from(seen.values());
   }
 
-  function scrapeCardsGuess() {
-    // Moxfield expose la vue active via un <select id="viewMode"> — on lit
-    // directement cette valeur plutôt que de deviner via la visibilité des
-    // éléments, ce qui évite tout risque de retomber sur des restes DOM
-    // d'une autre vue.
+  // Moxfield expose la vue active via un <select id="viewMode"> — on lit
+  // directement cette valeur plutôt que de deviner via la visibilité des
+  // éléments, ce qui évite tout risque de retomber sur des restes DOM
+  // d'une autre vue. null si le sélecteur est introuvable.
+  function getViewMode() {
     const viewSelect = document.querySelector('select[name="viewMode"], select#viewMode');
-    const mode = viewSelect ? viewSelect.value : null;
+    return viewSelect ? viewSelect.value : null;
+  }
+
+  function scrapeCardsGuess() {
+    const mode = getViewMode();
     const textModes = ["table", "condensedTable"];
     const visualModes = ["visual", "stacks", "splitStacks", "spoiler"];
     const oneTilePerCopy = mode === "splitStacks";
@@ -556,6 +564,7 @@ function createDeckScraper(win) {
     scrapeCardsFromImages,
     scrapeCardsFromDecklistCards,
     scrapeCardsGuess,
+    getViewMode,
     getSiteDeclaredTotal,
     frontFaceKey,
     completeCardNames,

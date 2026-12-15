@@ -24,6 +24,9 @@ const VIEWS = [
   { name: "Visual Grid", fixture: "grid.html", viewMode: "visual", expected: EXPECTED_VISUAL },
   { name: "Visual Stacks", fixture: "stacks.html", viewMode: "stacks", expected: EXPECTED_VISUAL },
   { name: "Visual Stacks (Split)", fixture: "split.html", viewMode: "splitStacks", expected: EXPECTED_VISUAL },
+  // Compteur de rendu sous une autre forme (cf. SLOT_ID_PATTERN).
+  { name: "Visual Stacks (décembre 2026)", fixture: "stacks-2026-12.html", viewMode: "stacks", expected: EXPECTED_VISUAL },
+  { name: "Visual Stacks (Split, décembre 2026)", fixture: "split-2026-12.html", viewMode: "splitStacks", expected: EXPECTED_VISUAL },
   { name: "Visual Spoiler", fixture: "spoiler.html", viewMode: "spoiler", expected: EXPECTED_VISUAL },
 ];
 
@@ -57,6 +60,16 @@ test("Visual Stacks : une tuile recréée après modification ne compte qu'une f
   const birds = scraper.scrapeCardsGuess().find((c) => c.name === "Birds of Paradise");
   assert.equal(birds.qty, 1);
 });
+
+// Constaté en vrai : « id130 » devenu « id_r_3cf_ ». La prochaine forme est
+// inconnue : seule la fin de l'id doit compter.
+for (const prefix of ["id_r_3cf_-", "«r7»-", "card-12-", ""]) {
+  test(`Visual Stacks : compteur de rendu « ${prefix} » accepté`, () => {
+    const scraper = loadPage("stacks.html", "stacks");
+    for (const el of scraper.document.querySelectorAll('[id*="-legal-"]')) el.id = el.id.replace(/^id\d+-/, prefix);
+    assert.deepEqual(summarize(scraper.scrapeCardsGuess()), [...EXPECTED_VISUAL].sort());
+  });
+}
 
 test("Visual Stacks : une tuile périmée sans marqueur de collection est écartée au profit de la vraie", () => {
   const scraper = loadPage("stacks.html", "stacks");
